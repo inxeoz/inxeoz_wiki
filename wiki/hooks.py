@@ -88,13 +88,15 @@ after_install = "wiki.install.after_install"
 # -----------
 # Permissions evaluated in scripted ways
 
-# permission_query_conditions = {
-# 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
-# }
-#
-# has_permission = {
-# 	"Event": "frappe.desk.doctype.event.event.has_permission",
-# }
+permission_query_conditions = {
+	"Wiki Document": "wiki.permissions.get_wiki_document_permission_query_conditions",
+	"Wiki Sidebar": "wiki.permissions.get_wiki_sidebar_permission_query_conditions",
+}
+
+has_permission = {
+	"Wiki Document": "wiki.permissions.has_wiki_document_permission",
+	"Wiki Sidebar": "wiki.permissions.has_wiki_sidebar_permission",
+}
 
 # DocType Class
 # ---------------
@@ -176,3 +178,5 @@ doc_events = {
 website_route_rules = [
 	{"from_route": "/wiki/<path:app_path>", "to_route": "wiki"},
 ]
+
+fixtures = ["Custom Field"]

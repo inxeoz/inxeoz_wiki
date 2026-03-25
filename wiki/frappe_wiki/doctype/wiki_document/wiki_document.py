@@ -237,11 +237,41 @@ class WikiDocument(NestedSet):
 		Check if the current user has permission to view this document.
 		Raises PermissionError if access is denied.
 		"""
+		# First check private flag
 		if self.is_private and frappe.session.user == "Guest":
 			frappe.throw(
 				frappe._("You must be logged in to view this page"),
 				frappe.PermissionError,
 			)
+		
+		# Then check custom role-based permissions
+		reader_role = self.get("custom_reader_role")
+		editor_role = self.get("custom_editor_role")
+		
+		# If custom roles are set, check if user has required role
+		if reader_role or editor_role:
+			user_roles = frappe.get_roles()
+			
+			# Allow if user is admin or manager
+			if (
+				frappe.session.user == "Administrator"
+				or "System Manager" in user_roles
+				or "Wiki Manager" in user_roles
+			):
+				return
+			
+			# Check if user has reader or editor role
+			has_access = False
+			if reader_role and reader_role in user_roles:
+				has_access = True
+			if editor_role and editor_role in user_roles:
+				has_access = True
+			
+			if not has_access:
+				frappe.throw(
+					frappe._("You don't have permission to view this page"),
+					frappe.PermissionError,
+				)
 
 	def check_published(self):
 		if not self.is_published:
@@ -424,10 +454,13 @@ class WikiDocumentRenderer(BaseRenderer):
 		document = frappe.db.get_value(
 			"Wiki Document",
 			{"route": self.path},
-			["name", "is_group", "is_published", "is_external_link"],
+			["name", "is_group", "is_published", "is_external_link", "custom_reader_role", "custom_editor_role"],
 			as_dict=True,
 		)
 		if document and not document.is_group and document.is_published and not document.is_external_link:
+			# Check if user has permission to view this document
+			if not self._check_document_permission(document):
+				return False
 			self.wiki_doc_name = document.name
 			return True
 
@@ -444,13 +477,41 @@ class WikiDocumentRenderer(BaseRenderer):
 		# Redirect to first published child document if available
 		if root_group:
 			child_docs = get_descendants_of(
-				"Wiki Document", root_group, order_by="lft asc, sort_order desc", ignore_permissions=True
+				"Wiki Document", root_group, order_by="lft asc, sort_order desc", ignore_permissions=False
 			)
 			for child_name in child_docs:
 				child_doc = frappe.get_cached_doc("Wiki Document", child_name)
-				if not child_doc.is_group and child_doc.is_published:
+				# Check permissions for the child document
+				if not child_doc.is_group and child_doc.is_published and self._check_document_permission(child_doc):
 					frappe.redirect("/" + child_doc.route)
 
+		return False
+	
+	def _check_document_permission(self, doc) -> bool:
+		"""Check if current user has permission to view this document based on custom roles."""
+		reader_role = doc.get("custom_reader_role") if isinstance(doc, dict) else getattr(doc, "custom_reader_role", None)
+		editor_role = doc.get("custom_editor_role") if isinstance(doc, dict) else getattr(doc, "custom_editor_role", None)
+		
+		# If no custom roles are set, allow access (default behavior)
+		if not reader_role and not editor_role:
+			return True
+		
+		# Get user roles
+		user_roles = frappe.get_roles()
+		
+		# Allow if user is admin or manager
+		if (
+			frappe.session.user == "Administrator"
+			or "System Manager" in user_roles
+			or "Wiki Manager" in user_roles
+		):
+			return True
+		
+		# Check if user has reader or editor role
+		if (reader_role and reader_role in user_roles) or (editor_role and editor_role in user_roles):
+			return True
+		
+		# User doesn't have required roles
 		return False
 
 	def render(self):
@@ -490,18 +551,48 @@ def build_nested_wiki_tree(documents: list[str]):
 			"sort_order",
 			"is_external_link",
 			"external_url",
+			"custom_reader_role",
+			"custom_editor_role",
 		],
 		filters={"name": ("in", documents)},
 		or_filters={"is_published": 1, "is_group": 1},
 		order_by="lft asc",
 	)
 
-	doc_map = {doc["name"]: {**doc, "children": []} for doc in wiki_documents}
+	# Filter documents based on custom role permissions
+	user_roles = frappe.get_roles()
+	is_admin_or_manager = (
+		frappe.session.user == "Administrator"
+		or "System Manager" in user_roles
+		or "Wiki Manager" in user_roles
+	)
+	
+	filtered_documents = []
+	for doc in wiki_documents:
+		# If user is admin/manager, include all documents
+		if is_admin_or_manager:
+			filtered_documents.append(doc)
+			continue
+		
+		# If no custom roles are set, include the document (uses default permissions)
+		if not doc.get("custom_reader_role") and not doc.get("custom_editor_role"):
+			filtered_documents.append(doc)
+			continue
+		
+		# Custom roles are set, check if user has required role
+		reader_role = doc.get("custom_reader_role")
+		editor_role = doc.get("custom_editor_role")
+		
+		if (reader_role and reader_role in user_roles) or (editor_role and editor_role in user_roles):
+			filtered_documents.append(doc)
+		# else: skip this document as user doesn't have required roles
+	
+	doc_map = {doc["name"]: {**doc, "children": []} for doc in filtered_documents}
 
 	# Find root nodes and build the tree
 	root_nodes = []
 
-	for doc in wiki_documents:
+	for doc in filtered_documents:
 		parent_name = doc["parent_wiki_document"]
 
 		# If parent exists in our dataset, add as child
